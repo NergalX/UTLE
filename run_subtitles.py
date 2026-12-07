@@ -16,6 +16,8 @@ from unicodedata import east_asian_width
 from utle_subtitles.presentation import PresentationConfig, SubtitlePresenter
 from utle_subtitles.whisper import WhisperSegments
 from utle_subtitles.live import LivePresenter
+from utle_subtitles.progressive import ProgressiveDisplay
+from utle_subtitles.terminal import TerminalSurface
 
 
 def draw_terminal(lines, *, file=None):
@@ -187,8 +189,9 @@ def main():
         "--max-caption-seconds", type=float,
         help="Use the legacy word-by-word display with this many seconds per word.",
     )
-    parser.add_argument("--mode", choices=("raw", "rolling", "cinematic"),
+    parser.add_argument("--mode", choices=("raw", "rolling", "cinematic", "progressive"),
                         help="Presentation mode (default rolling; --adaptive retains cinematic behavior).")
+    parser.add_argument("--agreement", type=int, default=2, help="Progressive mode: number of distinct hypotheses to agree on a prefix (1 = immediate preview).")
     parser.add_argument("--transcript", type=Path, help="Optional new text file for all finalized segments; never overwrites.")
     add_pacing_options(parser)
     parser.add_argument("--line-width", type=int, default=42, help="Maximum characters per line.")
@@ -207,9 +210,14 @@ def main():
     args = parser.parse_args()
     if args.same_output_threshold < 0:
         parser.error("--same-output-threshold must be nonnegative")
+    if args.agreement < 1:
+        parser.error("--agreement must be positive")
     mode = args.mode or ("cinematic" if args.adaptive else "rolling")
     if args.max_caption_seconds is not None and (args.mode or args.transcript):
         parser.error("Legacy display cannot be combined with --mode or --transcript")
+    progressive = None
+    surface = None
+    snapshot_has_final = False
     presenter = None
     adapter = None
     if args.max_caption_seconds is not None:
@@ -241,8 +249,21 @@ def main():
         except OSError as error:
             parser.error(str(error))
     if args.max_caption_seconds is None:
+        if mode == "progressive":
+            if config.line_width < 4:
+                parser.error("Progressive mode requires a line width of at least 4")
+            surface = TerminalSurface()
+            if not surface.interactive:
+                print("[Progressive] Non-interactive output: finalized text only. Run in a VSCode terminal for live previews.", flush=True)
+            progressive = ProgressiveDisplay(
+                config, lambda lines: surface.draw(lines, immediate=snapshot_has_final),
+                agreement=args.agreement,
+            )
+
         def render(cue):
-            if mode == "raw":
+            if progressive is not None:
+                progressive.final(cue)
+            elif mode == "raw":
                 if cue is not None:
                     print(" ".join(cue.lines), flush=True)
             else:
@@ -254,16 +275,27 @@ def main():
 
         options = dict(on_event=record_latency if args.presentation_stats else None)
         presenter = display = (SubtitlePresenter(config, render, **options) if mode == "cinematic"
-                               else LivePresenter(config, render, mode=mode, **options))
+                               else LivePresenter(config, render, mode="raw" if progressive else mode, **options))
 
         def submit(text, start, end):
+            nonlocal snapshot_has_final
+            snapshot_has_final = True
+            if surface is not None and not surface.interactive:
+                print(text, flush=True)
             if transcript is not None:
                 transcript.write(text + "\n")
                 transcript.flush()
             presenter.submit(text, start, end)
 
-        adapter = WhisperSegments(submit)
-        on_translation = adapter.update
+        adapter = WhisperSegments(submit, preview=progressive.update if progressive else None)
+        def on_translation(text, segments):
+            nonlocal snapshot_has_final
+            snapshot_has_final = False
+            if progressive is None:
+                adapter.update(text, segments)
+            else:
+                with progressive.batch():
+                    adapter.update(text, segments)
 
     class SubtitleClient(TranscriptionClient):
         interrupted = False
@@ -272,6 +304,8 @@ def main():
             if packet and not unconditional:
                 # WhisperLive sends one float32 value per mono PCM sample.
                 display.advance_audio(len(packet) / (4 * self.rate))
+                if progressive is not None and progressive.audio_origin is None:
+                    progressive.audio_origin = monotonic() - len(packet) / (4 * self.rate)
             super().multicast_packet(packet, unconditional)
 
         def finalize_recording(self, n_audio_file):
@@ -294,10 +328,22 @@ def main():
             pass
         finally:
             display.close()
+            if surface is not None:
+                surface.close()
+            if progressive is not None:
+                print("\n", flush=True)
             if transcript is not None:
                 transcript.close()
     if presenter is not None:
         stats = presenter.stats()
+        if progressive is not None:
+            ps = progressive.stats
+            print(f"[Progressive] {ps.updates} preview updates; {ps.revisions} revisions; {ps.retractions} retractions. ~ marks provisional text.")
+            if ps.first_preview_seconds is not None:
+                print(f"[Progressive] First preview {ps.first_preview_seconds:.2f}s after audio stream start (includes initial silence).")
+                print(f"[Progressive] First preview: {ps.first_preview_seconds - ps.first_preview_audio_start:.2f}s from hypothesis audio start; {ps.first_preview_seconds - ps.first_preview_audio_end:.2f}s from hypothesis audio end (approximate capture clock).")
+            print(f"[Progressive] {surface.frames} terminal frames; {surface.coalesced} preview refresh requests coalesced.")
+            print("[Progressive] Latency below refers to finalized text accepted by the presenter, not actual terminal paint or previews.")
         if mode != "cinematic":
             print(f"[Subtitles] {mode}: {stats.displayed_cues} finalized segment updates; no reading-time queue.")
             if mode == "rolling":

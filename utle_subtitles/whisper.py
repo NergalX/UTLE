@@ -54,8 +54,9 @@ class WhisperSegments:
     intervals still appear and edits to a displayed segment stay invisible.
     """
 
-    def __init__(self, emit):
+    def __init__(self, emit, *, preview=None):
         self._emit = emit
+        self._preview = preview
         self._committed = set()
         self._last_commit = None
         self._pending = None
@@ -82,9 +83,12 @@ class WhisperSegments:
             if self._last_commit is None or segment.end >= self._last_commit.end:
                 self._last_commit = segment
 
+        if self._preview is not None:
+            self._preview(self._pending)
+
     def finish(self):
         """After the stream has stopped, forward any remaining uncommitted text."""
-        if self._pending is not None:
+        if self._pending is not None and self._preview is None:
             self._emit(*self._pending)
             self._pending = None
         self._finished = True
