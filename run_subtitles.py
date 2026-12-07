@@ -376,6 +376,8 @@ def main():
             if adapter is not None and not client.interrupted:
                 adapter.finish()
                 presenter.finish()
+            if not client.interrupted:
+                log_event("session_end", status="complete")
         except KeyboardInterrupt:
             pass
         finally:
