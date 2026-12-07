@@ -1,0 +1,326 @@
+"""Present live English subtitles from a local WhisperLive server."""
+
+import argparse
+import math
+import shutil
+import textwrap
+from difflib import SequenceMatcher
+from pathlib import Path
+from statistics import median, quantiles
+from tempfile import TemporaryDirectory
+from threading import Lock, Timer
+from time import monotonic
+from typing import NamedTuple
+from unicodedata import east_asian_width
+
+from utle_subtitles.presentation import PresentationConfig, SubtitlePresenter
+from utle_subtitles.whisper import WhisperSegments
+from utle_subtitles.live import LivePresenter
+
+
+def draw_terminal(lines, *, file=None):
+    print("\033[H\033[2J" + "\n".join(lines), end="", flush=True, file=file)
+
+
+class TimedWord(NamedTuple):
+    text: str
+    expires_at: float
+
+
+def word_key(text):
+    return "".join(char for char in text.casefold() if char.isalnum()) or text
+
+
+def revise_words(previous, incoming, deadline, new_audio):
+    """Keep the original display time when Whisper repeats or revises a word."""
+    matcher = SequenceMatcher(
+        None, [word_key(word.text) for word in previous],
+        [word_key(word) for word in incoming], autojunk=False,
+    )
+    revised = []
+    for _, old_start, old_end, new_start, new_end in matcher.get_opcodes():
+        for index, text in enumerate(incoming[new_start:new_end]):
+            old_index = old_start + index
+            if old_index < old_end:
+                expires_at = previous[old_index].expires_at
+            elif not new_audio and previous:
+                expires_at = previous[min(old_start, len(previous) - 1)].expires_at
+            else:
+                expires_at = deadline
+            revised.append(TimedWord(text, min(expires_at, deadline)))
+    return revised
+
+
+class CaptionDisplay:
+    """Draw two rows and expire each word even when updates stop."""
+
+    def __init__(self, max_seconds=2.0):
+        self.max_seconds = max_seconds
+        self._lock = Lock()
+        self._timer = None
+        self._generation = 0
+        self._audio_seconds = 0.0
+        self._audio_origin = None
+        self._segment = None
+        self._words = []
+        self._earlier_words = []
+        self._lines = []
+        self._closed = False
+
+    def advance_audio(self, seconds):
+        """Align the server's stream-relative timestamps to the capture clock."""
+        with self._lock:
+            self._audio_seconds += seconds
+            self._audio_origin = monotonic() - self._audio_seconds
+
+    def update(self, _text, segments):
+        if not segments:
+            return
+        segment = segments[-1]
+        text = " ".join(segment["text"].split())
+        text = "".join(char for char in text if char.isprintable())
+        if not text:
+            return
+        start = float(segment["start"])
+        end = float(segment["end"])
+
+        with self._lock:
+            if self._closed:
+                return
+            now = monotonic()
+            deadline = now + self.max_seconds
+            if self._audio_origin is not None:
+                speech_end = self._audio_origin + min(end, self._audio_seconds)
+                deadline = min(deadline, speech_end + self.max_seconds)
+                if deadline <= now:
+                    return  # A late decode of old audio cannot bring a caption back.
+
+            new_audio = True
+            if self._segment is not None:
+                last_start, last_end = self._segment
+                if start < last_start and end <= last_start:
+                    return  # The server can echo history when a partial disappears.
+                if start >= last_end and start > last_start:
+                    self._earlier_words.extend(self._words)
+                    self._words = []
+                else:
+                    new_audio = end > last_end
+                    start, end = min(start, last_start), max(end, last_end)
+
+            self._segment = start, end
+            revised = revise_words(self._words, text.split(), deadline, new_audio)
+            if revised != self._words:
+                self._words = revised
+                self._refresh(now)
+
+    def _refresh(self, now):
+        self._earlier_words = [word for word in self._earlier_words if word.expires_at > now]
+        # Keep expired words in the current segment to match subsequent revisions.
+        visible = self._earlier_words + [word for word in self._words if word.expires_at > now]
+        text = " ".join(word.text for word in visible)
+        columns = shutil.get_terminal_size().columns
+        # Reserve the last column to avoid the terminal wrapping text again.
+        character_width = 2 if any(east_asian_width(char) in {"F", "W"} for char in text) else 1
+        width = min(42, (columns - 1) // character_width)
+        lines = textwrap.wrap(text, width=width)[-2:] if width > 0 else []
+        if lines != self._lines:
+            self._lines = lines
+            draw_terminal(lines)
+
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if visible:
+            deadline = min(word.expires_at for word in visible)
+            self._generation += 1
+            delay = max(0.0, deadline - monotonic())
+            self._timer = Timer(delay, self._expire, (self._generation,))
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _expire(self, generation):
+        with self._lock:
+            if generation == self._generation and self._timer is not None:
+                self._timer = None
+                self._refresh(monotonic())
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if self._lines:
+                self._lines = []
+                draw_terminal(())
+
+
+def add_pacing_options(parser):
+    parser.add_argument("--target-cps", type=float, default=17.0, help="Normal reading speed in characters per second.")
+    parser.add_argument("--adaptive", action="store_true", help="Speed up pending cues when dialogue backs up.")
+    parser.add_argument("--busy-cps", type=float, default=20.0, help="Reading speed for queued dialogue.")
+    parser.add_argument("--catch-up-cps", type=float, default=23.0, help="Maximum temporary reading speed.")
+    parser.add_argument("--busy-after-seconds", type=float, default=1.5, help="Backlog threshold for busy pacing.")
+    parser.add_argument("--catch-up-after-seconds", type=float, default=3.0, help="Backlog threshold for catch-up pacing.")
+    parser.add_argument("--latency-budget-seconds", type=float, default=3.0, help="Report displayed cues over this latency.")
+
+
+def pacing_options(args):
+    return dict(
+        target_cps=args.target_cps, adaptive=args.adaptive, busy_cps=args.busy_cps,
+        catch_up_cps=args.catch_up_cps, busy_after_seconds=args.busy_after_seconds,
+        catch_up_after_seconds=args.catch_up_after_seconds,
+        latency_budget_seconds=args.latency_budget_seconds,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=9090, help="Loopback server port (default: 9090).")
+    parser.add_argument("--lang", help="Source language, such as el or es. Omit for auto-detection.")
+    parser.add_argument("--model", default="small", help="Whisper model name (default: small).")
+    parser.add_argument(
+        "--same-output-threshold", type=int, default=10,
+        help="WhisperLive repetition threshold for finalizing a phrase. Lower values can finalize sooner.",
+    )
+    parser.add_argument(
+        "--max-caption-seconds", type=float,
+        help="Use the legacy word-by-word display with this many seconds per word.",
+    )
+    parser.add_argument("--mode", choices=("raw", "rolling", "cinematic"),
+                        help="Presentation mode (default rolling; --adaptive retains cinematic behavior).")
+    parser.add_argument("--transcript", type=Path, help="Optional new text file for all finalized segments; never overwrites.")
+    add_pacing_options(parser)
+    parser.add_argument("--line-width", type=int, default=42, help="Maximum characters per line.")
+    parser.add_argument("--max-lines", type=int, default=2, help="Maximum number of subtitle lines.")
+    parser.add_argument("--min-duration", type=float, default=1.0, help="Minimum cue duration in seconds.")
+    parser.add_argument("--max-duration", type=float, default=7.0, help="Maximum cue duration in seconds.")
+    parser.add_argument(
+        "--max-backlog-seconds", type=float, default=8.0,
+        help="Queued display seconds that trigger the overload policy.",
+    )
+    parser.add_argument(
+        "--overload-policy", choices=("preserve", "drop-oldest"), default="preserve",
+        help="Preserve dialogue by default, or discard oldest waiting cues to bound the backlog.",
+    )
+    parser.add_argument("--presentation-stats", action="store_true", help="Report presentation metrics on exit.")
+    args = parser.parse_args()
+    if args.same_output_threshold < 0:
+        parser.error("--same-output-threshold must be nonnegative")
+    mode = args.mode or ("cinematic" if args.adaptive else "rolling")
+    if args.max_caption_seconds is not None and (args.mode or args.transcript):
+        parser.error("Legacy display cannot be combined with --mode or --transcript")
+    presenter = None
+    adapter = None
+    if args.max_caption_seconds is not None:
+        if not math.isfinite(args.max_caption_seconds) or args.max_caption_seconds <= 0:
+            parser.error("--max-caption-seconds must be a positive finite number")
+        display = CaptionDisplay(max_seconds=args.max_caption_seconds)
+        on_translation = display.update
+    else:
+        try:
+            if not 1 <= args.line_width <= 42:
+                raise ValueError("Set a line width of 1–42.")
+            config = PresentationConfig(
+                line_width=min(args.line_width, max(1, shutil.get_terminal_size().columns - 1)),
+                max_lines=args.max_lines,
+                min_duration=args.min_duration, max_duration=args.max_duration,
+                max_backlog_seconds=args.max_backlog_seconds, overload_policy=args.overload_policy,
+                **pacing_options(args),
+            )
+        except ValueError as error:
+            parser.error(str(error))
+
+    from whisper_live.client import TranscriptionClient
+
+    latencies = []
+    transcript = None
+    if args.transcript is not None:
+        try:
+            transcript = args.transcript.open("x", encoding="utf-8")
+        except OSError as error:
+            parser.error(str(error))
+    if args.max_caption_seconds is None:
+        def render(cue):
+            if mode == "raw":
+                if cue is not None:
+                    print(" ".join(cue.lines), flush=True)
+            else:
+                draw_terminal(cue.lines if cue is not None else ())
+
+        def record_latency(event):
+            if event.latency_seconds is not None:
+                latencies.append(event.latency_seconds)
+
+        options = dict(on_event=record_latency if args.presentation_stats else None)
+        presenter = display = (SubtitlePresenter(config, render, **options) if mode == "cinematic"
+                               else LivePresenter(config, render, mode=mode, **options))
+
+        def submit(text, start, end):
+            if transcript is not None:
+                transcript.write(text + "\n")
+                transcript.flush()
+            presenter.submit(text, start, end)
+
+        adapter = WhisperSegments(submit)
+        on_translation = adapter.update
+
+    class SubtitleClient(TranscriptionClient):
+        interrupted = False
+
+        def multicast_packet(self, packet, unconditional=False):
+            if packet and not unconditional:
+                # WhisperLive sends one float32 value per mono PCM sample.
+                display.advance_audio(len(packet) / (4 * self.rate))
+            super().multicast_packet(packet, unconditional)
+
+        def finalize_recording(self, n_audio_file):
+            self.interrupted = True
+            super().finalize_recording(n_audio_file)
+
+    with TemporaryDirectory(prefix="utle-subtitles-") as scratch:
+        try:
+            client = SubtitleClient(
+                "127.0.0.1", args.port, lang=args.lang, translate=True, model=args.model,
+                same_output_threshold=args.same_output_threshold,
+                transcription_callback=on_translation, log_transcription=False,
+                output_transcription_path=str(Path(scratch) / "output.srt"),
+            )
+            client()
+            if adapter is not None and not client.interrupted:
+                adapter.finish()
+                presenter.finish()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            display.close()
+            if transcript is not None:
+                transcript.close()
+    if presenter is not None:
+        stats = presenter.stats()
+        if mode != "cinematic":
+            print(f"[Subtitles] {mode}: {stats.displayed_cues} finalized segment updates; no reading-time queue.")
+            if mode == "rolling":
+                print(f"[Subtitles] {presenter.unshown_lines} incoming lines ({presenter.unshown_characters} characters) exceeded the visible window. Use --transcript to retain all finalized text.")
+        if args.presentation_stats or stats.overload_events or (config.adaptive and stats.late_cues):
+            latency = stats.peak_latency_seconds
+            peak_latency = f"{latency:.2f}s" if latency is not None else "unavailable"
+            print(
+                f"[Subtitles] {stats.displayed_cues}/{stats.submitted_cues} cues displayed. "
+                f"Peak queue {stats.max_queue_depth} cues ({stats.max_backlog_seconds:.2f}s of reading). "
+                f"Peak audio-end-to-display latency {peak_latency}. "
+                f"Overload events {stats.overload_events} ({config.overload_policy}). "
+                f"Dropped {stats.dropped_cues} cues ({stats.dropped_characters} characters)."
+            )
+            if config.adaptive:
+                print(f"[Subtitles] {stats.accelerated_cues} cues paced faster, "
+                      f"including {stats.catch_up_cues} at catch-up speed. "
+                      f"{stats.late_cues} cues exceeded {config.latency_budget_seconds:g}s latency. "
+                      f"Peak presentation queue wait {stats.peak_queue_wait_seconds:.2f}s.")
+            if latencies:
+                p95 = quantiles(latencies, n=20, method="inclusive")[-1] if len(latencies) > 1 else latencies[0]
+                print(f"[Subtitles] Median audio-end-to-display {median(latencies):.2f}s. p95 {p95:.2f}s.")
+
+
+if __name__ == "__main__":
+    main()

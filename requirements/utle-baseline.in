@@ -1,0 +1,14 @@
+# UTLE V0.0, CPython 3.12 and Linux x86-64. Run the checked-out entry points.
+av==18.0.0
+ctranslate2==4.9.2
+fastapi==0.165.2
+faster-whisper==1.2.0
+huggingface-hub==0.36.2
+nvidia-cublas-cu12==12.8.4.1
+numpy==2.4.6
+onnxruntime==1.32.0
+PyAudio==0.2.14
+tokenizers==0.22.2
+uvicorn==0.55.0
+websocket-client==1.9.2
+websockets==17.4

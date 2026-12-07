@@ -112,6 +112,7 @@ class ServeClientBase(object):
         # array of samples. Applied by the server before VAD and add_frames,
         # so external projects can run noise reduction on live audio.
         self.audio_preprocessor = None
+        self.latency_trace = None
 
         # threading
         self.lock = threading.Lock()
@@ -175,7 +176,7 @@ class ServeClientBase(object):
             try:
                 input_sample = input_bytes.copy()
                 t0 = time.time()
-                result = self.transcribe_audio(input_sample)
+                result = self._decode_audio(input_sample, duration)
 
                 if result is None or self.language is None:
                     self.skip_audio(duration)
@@ -224,6 +225,8 @@ class ServeClientBase(object):
         from the receive thread, so a transcription in progress cannot add old
         segments to the new transcript.
         """
+        if self.latency_trace is not None:
+            self.latency_trace.passes.clear()
         with self.lock:
             # Frames that arrived after the reset request were parked by
             # add_frames; they belong to the new transcript, so swap them in
@@ -431,6 +434,8 @@ class ServeClientBase(object):
         segments = [
             apply_segment_post_processor(self.segment_post_processor, seg) for seg in segments
         ]
+        if self.latency_trace is not None:
+            segments = self.latency_trace.segments_at_send(segments)
 
         try:
             self.websocket.send(
@@ -484,12 +489,18 @@ class ServeClientBase(object):
         input_bytes, duration = self.get_audio_chunk_for_processing()
         try:
             if duration > 0:
-                result = self.transcribe_audio(input_bytes)
+                result = self._decode_audio(input_bytes, duration)
                 if result is not None and self.language is not None:
                     self.handle_transcription_output(result, duration)
         finally:
             if self.pending_segment is not None:
                 self.complete_pending_segment()
+
+    def _decode_audio(self, samples, duration):
+        if self.latency_trace is None:
+            return self.transcribe_audio(samples)
+        audio_start = max(self.timestamp_offset, self.frames_offset)
+        return self.latency_trace.decode(self.transcribe_audio, samples, audio_start, duration)
 
     def finalize(self):
         """

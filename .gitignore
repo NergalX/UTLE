@@ -8,7 +8,7 @@ build/
 .eggs/
 whisper_env/
 venv/
-.venv/
+/.venv
 env/
 .env
 *.so

@@ -263,6 +263,7 @@ class TranscriptionServer:
         self.segment_post_processor = None
         self.transcript_finalizer = None
         self.audio_preprocessor = None
+        self.trace_latency = False
         self.default_model = "small"
         self.rest_models = {}
         self.rest_models_lock = threading.Lock()
@@ -447,6 +448,9 @@ class TranscriptionServer:
             client.transcript_finalizer = self.transcript_finalizer
 
         client.audio_preprocessor = audio_preprocessor or self.audio_preprocessor
+        if self.trace_latency and self.backend.is_faster_whisper():
+            from whisper_live.backend.latency import LatencyTrace
+            client.latency_trace = LatencyTrace()
 
         if translation_client:
             client.translation_client = translation_client
@@ -1125,7 +1129,8 @@ class TranscriptionServer:
             segment_post_processor=None,
             transcript_finalizer=None,
             audio_preprocessor=None,
-            default_model: str = "small"):
+            default_model: str = "small",
+            trace_latency: bool = False):
         """
         Run the transcription server.
 
@@ -1177,11 +1182,13 @@ class TranscriptionServer:
                 when the request's ``model`` field is ``whisper-1`` or absent.
                 Defaults to "small". A custom model passed with
                 ``faster_whisper_custom_model_path`` takes precedence.
+            trace_latency (bool): Include per-segment timing for same-host Faster-Whisper clients.
         """
         self.cache_path = cache_path
         self.raw_pcm_input = raw_pcm_input
         self.audio_preprocessor = audio_preprocessor
         self.default_model = faster_whisper_custom_model_path or default_model
+        self.trace_latency = trace_latency
 
         if max_clients < 1:
             raise ValueError(f"max_clients must be >= 1, got {max_clients}")
