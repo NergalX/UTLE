@@ -1,6 +1,7 @@
 """Present live English subtitles from a local WhisperLive server."""
 
 import argparse
+import json
 import math
 import shutil
 import textwrap
@@ -13,6 +14,7 @@ from time import monotonic
 from typing import NamedTuple
 from unicodedata import east_asian_width
 
+from utle_subtitles.audio_source import stream_external, validate_wave
 from utle_subtitles.presentation import PresentationConfig, SubtitlePresenter
 from utle_subtitles.whisper import WhisperSegments
 from utle_subtitles.live import LivePresenter
@@ -210,7 +212,22 @@ def main():
         help="Preserve dialogue by default, or discard oldest waiting cues to bound the backlog.",
     )
     parser.add_argument("--presentation-stats", action="store_true", help="Report presentation metrics on exit.")
+    parser.add_argument("--source", choices=("mic", "system", "file"), default="mic")
+    parser.add_argument("--audio-file", type=Path)
+    parser.add_argument("--audio-device", help="Pulse sink or monitor name for system capture")
+    parser.add_argument("--events-jsonl", type=Path, help="New file for timestamped translation events")
     args = parser.parse_args()
+    if (args.source == "file") != (args.audio_file is not None):
+        parser.error("--audio-file is required for --source file only")
+    if args.audio_device and args.source != "system":
+        parser.error("--audio-device requires --source system")
+    if args.events_jsonl and args.max_caption_seconds is not None:
+        parser.error("--events-jsonl requires a non-legacy presenter")
+    if args.audio_file:
+        try:
+            validate_wave(args.audio_file)
+        except Exception as error:
+            parser.error(str(error))
     if args.same_output_threshold < 0:
         parser.error("--same-output-threshold must be nonnegative")
     if not math.isfinite(args.context_seconds) or args.context_seconds <= 0:
@@ -252,11 +269,29 @@ def main():
 
     latencies = []
     transcript = None
+    events = None
+    event_origin = monotonic()
+    audio_sent = 0.0
+    event_lock = Lock()
+    def log_event(kind, **fields):
+        if events is not None:
+            with event_lock:
+                events.write(json.dumps(dict(kind=kind, elapsed=monotonic()-event_origin,
+                                             audio_sent=audio_sent, **fields), ensure_ascii=False) + "\n")
+                events.flush()
     if args.transcript is not None:
         try:
             transcript = args.transcript.open("x", encoding="utf-8")
         except OSError as error:
             parser.error(str(error))
+    if args.events_jsonl is not None:
+        try:
+            events = args.events_jsonl.open("x", encoding="utf-8")
+        except OSError as error:
+            if transcript is not None:
+                transcript.close()
+            parser.error(str(error))
+        log_event("session", source=args.source, model=args.model, lang=args.lang, port=args.port)
     if args.max_caption_seconds is None:
         if mode == "progressive":
             if config.line_width < 4:
@@ -290,6 +325,7 @@ def main():
         def submit(text, start, end):
             nonlocal snapshot_has_final
             snapshot_has_final = True
+            log_event("final", text=text, start=start, end=end)
             if surface is not None and not surface.interactive:
                 print(text, flush=True)
             if transcript is not None:
@@ -301,6 +337,7 @@ def main():
         def on_translation(text, segments):
             nonlocal snapshot_has_final
             snapshot_has_final = False
+            log_event("snapshot", segments=segments)
             if progressive is None:
                 adapter.update(text, segments)
             else:
@@ -311,7 +348,9 @@ def main():
         interrupted = False
 
         def multicast_packet(self, packet, unconditional=False):
+            nonlocal audio_sent
             if packet and not unconditional:
+                audio_sent += len(packet) / (4 * self.rate)
                 # WhisperLive sends one float32 value per mono PCM sample.
                 display.advance_audio(len(packet) / (4 * self.rate))
                 if progressive is not None and progressive.audio_origin is None:
@@ -330,7 +369,10 @@ def main():
                 transcription_callback=on_translation, log_transcription=False,
                 output_transcription_path=str(Path(scratch) / "output.srt"),
             )
-            client()
+            if args.source == "mic":
+                client()
+            else:
+                stream_external(client, args.source, args.audio_file, args.audio_device)
             if adapter is not None and not client.interrupted:
                 adapter.finish()
                 presenter.finish()
@@ -346,6 +388,8 @@ def main():
                 print("\n", flush=True)
             if transcript is not None:
                 transcript.close()
+            if events is not None:
+                events.close()
     if presenter is not None:
         stats = presenter.stats()
         if progressive is not None:
