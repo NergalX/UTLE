@@ -37,3 +37,7 @@ Best visual presentation and reading experience.
 Preserve this version as the golden regression baseline.
 Future implementations must not degrade this experience.
 
+
+## Reference identity and launch
+
+Reported golden tag `utle-v5-golden-baseline`, commit `9cd65cc` (verify against local Git; archive lacks .git). Explicit `--source mic --same-output-threshold 10` for current CLI; all other flags as above. Use [Environment](ENVIRONMENT.md#golden-progressive-microphone) for launch. The experimental Small T3 result in TEST O does not replace this user-validated reference. Preserve the tag and do not rewrite historical measurements.

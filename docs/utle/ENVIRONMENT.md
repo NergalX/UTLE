@@ -1,4 +1,4 @@
-# UTLE baseline environment
+# UTLE environment and execution guide
 
 Validated on 2026-12-06 on the ThinkPad P16 Gen 2 with Ubuntu 26.04.1 LTS, PipeWire 1.6.2, and NVIDIA driver 595.112.07. The baseline uses the source at `209fc24` directly. The virtual environment contains the 37 packages pinned with hashes in [utle-baseline.txt](../../requirements/utle-baseline.txt). Its direct dependencies are in [utle-baseline.in](../../requirements/utle-baseline.in).
 
@@ -146,7 +146,7 @@ Use the Python client for automatic source-language detection. Run from the chec
 
 Use `nvidia-smi --query-compute-apps=pid,used_memory --format=csv` during decoding to confirm GPU activity for the server PID. See [Benchmarks](BENCHMARKS.md) for the offline file test and its fixture.
 
-## Watch live English subtitles
+## Historical cinematic and rolling subtitle commands
 
 With the local model server running, start [run_subtitles.py](../../run_subtitles.py) in a separate terminal. Use the client environment exports above for PyAudio. This example connects to the pinned Small server and uses Spanish input. Set `--lang el` for Greek.
 
@@ -154,7 +154,7 @@ With the local model server running, start [run_subtitles.py](../../run_subtitle
 "$py" "$repo/run_subtitles.py" --port 9090 --model small --lang es --adaptive --presentation-stats
 ```
 
-The client presents finalized translations in two stable rows with at most 42 characters per row, or fewer for a narrow terminal. The default duration is the cue's character count divided by 17, limited to one through seven seconds. Each cue is replaced in one redraw or cleared when the queue is empty. Finalization adds some delay before a cue becomes eligible for display.
+With `--adaptive` the cinematic client presents finalized translations in two stable rows with at most 42 characters per row, or fewer for a narrow terminal. The default duration is the cue's character count divided by 17, limited to one through seven seconds. Each cue is replaced in one redraw or cleared when the queue is empty. Finalization adds some delay before a cue becomes eligible for display.
 
 `--adaptive` uses the normal 17 CPS pace, 20 CPS under backlog, and up to 23 CPS for catch-up. Set the pace with `--target-cps`, `--busy-cps`, and `--catch-up-cps`, and the backlog triggers with `--busy-after-seconds` and `--catch-up-after-seconds`. The defaults are 1.5 and 3 seconds. The triggers use the elapsed wait of the next cue or the remaining queue's projected reading time at the normal pace, whichever is longer. `--latency-budget-seconds` defaults to three seconds and sets the threshold for counting late cues in the exit summary.
 
@@ -163,3 +163,47 @@ The client presents finalized translations in two stable rows with at most 42 ch
 Use `--target-cps`, `--line-width`, `--max-lines`, `--min-duration`, and `--max-duration` to adjust cue presentation. Keep the terminal at least as wide as when the client starts. `--max-backlog-seconds` sets the overload threshold in seconds of waiting captions. The default `--overload-policy preserve` keeps all finalized dialogue and reports overload in the exit summary. `--overload-policy drop-oldest` bounds waiting playback by dropping the oldest pending cues, reports the dropped cue and character counts, and leaves the visible cue in place for its full duration. With that policy, set the backlog limit at least as high as the maximum cue duration. `--presentation-stats` prints the summary even without overload. Press Ctrl+C to exit and discard any still-queued cues.
 
 For the previous per-word display, pass `--max-caption-seconds 2`. The temporary subtitle file is removed on exit in either mode.
+
+## Current daily launch (existing installation)
+
+Run in Bash (GNOME Terminal or VS Code). Do not recreate a working environment. Initialize each new shell:
+
+```bash
+cd ~/EIK/GIT/UTLE
+runtime="${XDG_DATA_HOME:-$HOME/.local/share}/utle/209fc24"
+py="$PWD/.venv/bin/python"
+site_packages=$("$py" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+export LD_LIBRARY_PATH="$site_packages/nvidia/cublas/lib:$runtime/portaudio/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export AI_MODELS_HOME="$HOME/EIK/AI/MODELS"
+export HF_HOME="$AI_MODELS_HOME/huggingface"
+export HF_HUB_CACHE="$HF_HOME/hub"
+export HF_HUB_OFFLINE=1
+"$py" -c 'import pyaudio; print("PyAudio OK")'
+ss -ltnp | grep -E ':9090|:9091'
+```
+
+Small is on 9090; Medium on 9091. For Medium startup use the same verified Python server block above with `port=9091` and `UTLE_MODEL_DIR` pointing to the Medium snapshot. Verify actual model config, not just listening ports. Keep one trial at a time. Do not restart functioning servers unnecessarily.
+
+### Golden progressive microphone
+
+```bash
+"$py" run_subtitles.py --port 9090 --model small --lang es --source mic \
+  --mode progressive --agreement 2 --context-seconds 7 --silence-seconds 5 \
+  --reading-min-seconds 2.5 --target-cps 14 --same-output-threshold 10 \
+  --presentation-stats --transcript "/tmp/utle-mic-$(date +%Y%m%d-%H%M%S).txt"
+```
+
+For system audio use `--source system` instead of `--source mic`; optional `--audio-device SINK_OR_MONITOR`. Requires FFmpeg and pactl (pulseaudio-utils) on PipeWire. Start playback after readiness. For WAV use `--source file --audio-file "$DATA/ser-humano.wav"`; uncompressed PCM16 mono 16000 Hz. Optional `--events-jsonl NEW_PATH` for all modes. Output files must not already exist. Use an interactive terminal for visual evaluation; the non-TTY warning mentions VS Code but GNOME Terminal also works.
+
+### Regression tests and benchmark
+
+```bash
+"$py" -m unittest discover -s tests -p 'test_subtitle*.py' -q
+"$py" -m unittest tests.test_utle_audio_source tests.test_utle_evaluation -v
+```
+
+91 tests expected for the archived working tree; pytest is not required. See [Phase III](PHASE_III.md) for evaluation and full benchmark commands.
+
+### Troubleshooting
+
+`ImportError: libportaudio.so.2` means the loader cannot find the local runtime. Use the exports above; verify with `ldd .venv/lib/python3.12/site-packages/pyaudio/_portaudio*.so`. No global reinstall was required in TEST O. ALSA/JACK messages during initialization did not prevent TEST L; investigate if readiness or capture fails. Check trial console logs and results.json for empty rankings. A normal WebSocket 1000 closure may be labeled ERROR.

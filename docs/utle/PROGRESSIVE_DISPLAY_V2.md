@@ -1,5 +1,7 @@
 # Progressive display v2
 
+> Historical iteration record; superseded for daily use by [V5 golden](GOLDEN_BASELINE_V5.md) and [current status](STATUS.md).
+
 Apply after UTLE_LOW_LATENCY_UPDATE and UTLE_PROGRESSIVE_UPDATE. This update changes the client only. No new dependencies, models, or server restart required.
 
 ```bash

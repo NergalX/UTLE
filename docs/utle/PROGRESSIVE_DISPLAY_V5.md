@@ -56,3 +56,7 @@ with V4. A longer reading target can be tested separately without adding a
 queue. The two-line limit means rapid speech or revised hypotheses may still
 replace lines before the target. Backend finalization delays (including the
 V4 observed 15.80 s maximum acceptance latency) are outside this change.
+
+## Subsequent validation
+
+The preceding development-container and live-test instructions are historical. Owner later validated the tuned V5 configuration (context 7, silence 5, reading minimum 2.5, CPS 14, agreement 2) as preferred. See [Golden baseline](GOLDEN_BASELINE_V5.md) for its metrics and [Environment](ENVIRONMENT.md#golden-progressive-microphone) for the current launch. Local regression suite subsequently passed 82 presentation tests, and Phase II/III added nine tests without replacing the presentation contract.

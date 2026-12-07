@@ -1,5 +1,9 @@
 # UTLE — Subtitle Presentation Engine
 
+## Historical cinematic design (still supported)
+
+The rules below apply to cinematic mode, not the current progressive golden mode. See the current progressive contract at the end.
+
 ## Objective
 Present stable, readable, cinema-style subtitles for live speech translation. Supplement the existing UTLE project specification; reuse the current translation pipeline.
 
@@ -30,3 +34,11 @@ Present stable, readable, cinema-style subtitles for live speech translation. Su
 
 ## Implementation instruction
 Inspect the existing UTLE code and integrate this as a small independent module, reusing existing components where possible. Document the integration and test results. The numerical defaults above are initial engineering choices inspired by conventional subtitle guidelines, not a claim of compliance with any broadcaster standard. Tune them using measured results.
+
+## Current progressive contract (V5 golden)
+
+The preferred validated live mode is progressive, not cinematic. Raw and rolling modes and the legacy per-word view remain available. Default CLI without an explicit mode is rolling (cinematic if --adaptive). Golden flags: `--mode progressive --agreement 2 --context-seconds 7 --silence-seconds 5 --reading-min-seconds 2.5 --target-cps 14 --same-output-threshold 10`. Default CLI values differ; always pass these explicitly for the reference.
+
+Progressive accepts finalized text immediately and displays agreed provisional prefixes marked `~`; revisions are intentional. Two-row terminal surface, temporal watermark and independent context/idle expiration prevent old text reappearing. Reading grace is soft, not a guaranteed minimum dwell, and new content can displace context. No cinematic reading queue. Full finalized history may be saved independently. Idle is translation progress, not audio VAD. Noninteractive output prints finals only; no physical visual metrics can be derived from it.
+
+Acceptance: preserve historical V5 user preference and regression tests; measure actual visual dwell, provisional-to-final consistency, visible coverage, median and p95 display delay and tail delivery on repeatable fixtures. Small T3 is a candidate only; its reward does not establish better visual presentation. See [Golden](utle/GOLDEN_BASELINE_V5.md), [V5 design](utle/PROGRESSIVE_DISPLAY_V5.md) and [Status](utle/STATUS.md).

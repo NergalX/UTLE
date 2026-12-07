@@ -1,5 +1,7 @@
 # Progressive V3 — Temporal synchronization
 
+> Historical iteration record; superseded for daily use by [V5 golden](GOLDEN_BASELINE_V5.md) and [current status](STATUS.md).
+
 Applies to the exported Progressive V2 checkout. Client-only change, no new packages, models, or server configuration. Preserve existing RAW/ROLLING/CINEMATIC modes.
 
 ## Changes

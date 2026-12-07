@@ -1,6 +1,6 @@
-# WhisperLive architecture at the UTLE baseline
+# UTLE architecture — upstream foundation and current integration
 
-The baseline is WhisperLive 0.11.0 at `209fc24`. UTLE currently uses the checkout’s server and client APIs and the stock client CLI.
+The baseline is WhisperLive 0.11.0 at `209fc24`. UTLE reuses the checkout’s server and client APIs. Its own subtitle CLI and offline tools are described below; the first table describes upstream foundations.
 
 | Component | Current behavior |
 |---|---|
@@ -24,3 +24,23 @@ The earlier terminal client displayed the trailing partial segment immediately. 
 - [Presentation queue](../../utle_subtitles/presentation.py) uses a monotonic clock. Its worker renders outside the queue lock. Adaptive pacing sets the next cue's duration from its wait and the projected reading time remaining in the queue. Each cue stays visible for its full interval. The worker then draws the next cue or clears the display in one operation. The queue records backlog, latency, and overload.
 - [Latency trace](../../whisper_live/backend/latency.py) optionally annotates finalized segments with the timing of decoder passes and finalization. Local replay combines the trace with packet timing and the terminal presentation events. The model and inference settings are shared with the baseline.
 - [Terminal client](../../run_subtitles.py) wires these components into the existing microphone and translation path. The `--max-caption-seconds` option selects the previous per-word display for compatibility.
+
+## Current UTLE integration (Phases I–III)
+
+| Module | Responsibility |
+|---|---|
+| `run_subtitles.py` | Native English translation; selects capture and presentation mode; logs session, snapshots, finalized text and normal session end. |
+| `utle_subtitles/audio_source.py` | Selects Pulse monitor via `pactl`; FFmpeg converts system audio to mono 16 kHz PCM16; WAV validation and monotonic pacing; readiness, END_OF_AUDIO, drain and cleanup. |
+| `utle_subtitles/whisper.py` | Finalized interval deduplication and trailing hypothesis handling. |
+| `utle_subtitles/progressive.py` | Agreement, provisional revisions, temporal filtering, retained context expiry and soft reading grace. |
+| `utle_subtitles/terminal.py` | Interactive two-row rendering/coalescing; non-TTY output is finalized text only. |
+| `utle_subtitles/live.py` | Immediate raw/rolling presenter; progressive uses raw admission with its own window. |
+| `utle_subtitles/segmenter.py`, `presentation.py` | Cinematic segmentation and timed queue; optional adaptive CPS. |
+| `utle_subtitles/evaluation.py` | SRT reader, interval grouping, global character n-gram proxy, temporal coverage and audio-clock lag/reward. |
+| `utle_subtitles/benchmark.py` | Sequential subprocess sweep, manifests, logs, evaluation and descending reward ranking. |
+
+The external source uses the existing client multicast hook, converting PCM16 to float32. It still constructs PyAudio via the upstream client. `--audio-device` names a sink or monitor, not an individual application. The WAV source does not play audible sound. The logger increments audio clock on packets submitted to the multicast hook; this is not a server acknowledgment.
+
+JSONL events: `session` (source/model/lang/port), `snapshot` (segment list), `final` (text/start/end), `session_end` (status complete on uninterrupted completion); each includes elapsed monotonic session time and audio_sent. The threshold is captured in the benchmark command, not session metadata. No visual frame event stream exists yet.
+
+The evaluator and runner use only standard-library code plus the existing runtime for child inference. No learned optimizer, neural semantic scorer, GUI or independent translation model is implemented.

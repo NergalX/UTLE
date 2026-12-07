@@ -1,4 +1,4 @@
-# UTLE baseline smoke measurements
+# UTLE benchmarks — historical and current
 
 **2026-12-06 · WhisperLive 0.11.0 at 209fc24 · RTX 2000 Ada Laptop · CUDA FP16**
 
@@ -141,3 +141,35 @@ To reproduce, start the pinned Small server with `trace_latency=True` in the [lo
 ```
 
 The adaptive terminal launcher also passed two simulated microphone runs on the first Spanish recording with ten seconds of trailing silence. Both stayed within two rows and cleared during silence. The final run displayed all four cues and reported 3.06 seconds median, 3.89 seconds p95, and 4.04 seconds peak latency with under 0.01 seconds of peak presentation queue wait. The earlier run displayed all five cues and peaked at 4.96 seconds of latency and 0.36 seconds of queue wait. The 218 targeted tests passed. Two additional upstream server test modules could not import in the isolated baseline environment because they require optional `jiwer` and `torch` packages.
+
+## Phase II and III — December 7, 2026
+
+Source: owner-posted terminal results in project conversation. Earlier detailed GPU and log analyses were reported in that conversation; raw experiment archives are not included in this documentation snapshot. Do not treat results as newly remeasured here.
+
+| Test | Result |
+|---|---|
+| V5 golden mic | 23/23 final cues, no drops, median acceptance 3.11 s, p95 4.79 s; owner preferred presentation |
+| TEST L system | 62/62 finals, 488 previews, 192 revisions, 0 retractions, median acceptance 1.97 s, p95 4.66 s, max 8.55 s; 2178 JSONL events |
+| TEST M WAV / TEST N replay evaluation | 476.16 s sent, 76 finals, 2598 snapshots, 65 references; complete under supplied expected duration, clean_end false; reward 82.4345, chrF proxy 83.04%, coverage 97.85%, audio-clock median 1.752 s, p95 4.075 s |
+| TEST O initial attempt | 0/6 due to missing local PortAudio loader path; fixed with LD_LIBRARY_PATH |
+| TEST O1 | Small T10 reward 81.6775, chrF proxy 82.39%, audio-clock p95 4.2675 s; clean end accepted |
+| TEST O | 6/6 ranked, same reference WAV, one repeat per configuration |
+
+### TEST O exact ranking (owner terminal output)
+
+| Model | Threshold | Reward | chrF proxy (%) | Audio-clock p95 (s) |
+|---|---:|---:|---:|---:|
+| Small | 3 | 84.3184 | 83.6645 | 3.1545 |
+| Small | 6 | 81.4299 | 81.9712 | 4.3064 |
+| Small | 10 | 81.4294 | 82.3134 | 4.3971 |
+| Medium | 6 | 78.6764 | 86.4741 | 8.1040 |
+| Medium | 10 | 77.2424 | 81.8087 | 5.9902 |
+| Medium | 3 | 75.9667 | 86.7964 | 10.1812 |
+
+Small T3 improved reward by 2.889 points and p95 by 28.26% relative to T10 in this sweep. Medium T3 had the highest text proxy but slower finalization. These are single runs, not statistically established improvements; the quality metric is not semantic accuracy.
+
+Earlier analysis reported 480.293 s full WAV per O trial (M was shorter), GPU averages ~55% Small / ~80% Medium, peak VRAM 1200/2928 MiB and peak temperatures 60/64 °C. It also reported 22 Small T3 history-only finals out of 92. These secondary figures should be checked against the original TEST O archive before using as formal acceptance evidence. GPU utilization suggests compute contention but does not establish causality. Redirected benchmark output has zero terminal frames; no actual display-coverage conclusion can be drawn.
+
+### Dataset and repeat protocol
+
+Development: `$HOME/EIK/AI/DATASETS/UTLE/spanish/ser-humano/ser-humano.{wav,en.srt,es.srt}`. Independent candidate: `spanish/maquis/maquis.{wav,en.srt,es.srt}`; confirm references, permission, duration and aligned chunking before use. Do not commit media, subtitles or raw transcripts. Record manifest and individual results. TEST P proposed: Small T1–5 and T10, three repeats each; no results yet. Keep golden V5 tag untouched.

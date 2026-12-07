@@ -1,5 +1,7 @@
 # Progressive preview experiment
 
+> Historical iteration record; superseded for daily use by [V5 golden](GOLDEN_BASELINE_V5.md) and [current status](STATUS.md).
+
 Baseline owner microphone test (Small, Spanish to English, RAW): 7/7 finalized updates, zero presentation queue, median audio-end-to-display 2.24 s, p95 4.86 s, peak 4.91 s. Small sample, not a controlled replay. Owner observed a roughly five-second pause before display.
 
 WhisperLive sends incomplete segments with completed=false. RAW deliberately ignores these during streaming. Progressive mode consumes the same snapshots, previews an exact common word prefix across two distinct successive hypotheses, and never commits preview text to the transcript. A tilde marks provisional text; corrections and retractions are allowed. Only upstream finalized segments are written to the transcript. An unfinalized tail is not exported at EOF in this mode. The two-line display can hide older words; use a transcript to preserve finalized output. The last display remains until replacement or exit; silence expiry is not implemented for this experiment.

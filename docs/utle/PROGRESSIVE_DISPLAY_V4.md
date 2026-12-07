@@ -1,5 +1,7 @@
 # Progressive V4 — Dynamic Rolling Window
 
+> Historical iteration record; superseded for daily use by [V5 golden](GOLDEN_BASELINE_V5.md) and [current status](STATUS.md).
+
 Baseline: V2 source archive plus the V3 temporal synchronization overlay.
 
 ## Problem

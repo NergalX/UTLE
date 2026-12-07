@@ -1,4 +1,16 @@
+# UTLE — Universal Translator Local Engine
+
+UTLE is a local-first fork of Collabora/WhisperLive focused on low-latency speech-to-English subtitles. The current workstation implementation supports microphone, Linux system audio and paced WAV input, progressive terminal subtitles, and automated reference-based parameter sweeps.
+
+**Start here (UTLE):** [Project scope](docs/UTLE_PROJECT_SPEC.md) · [Current status](docs/utle/STATUS.md) · [Environment and commands](docs/utle/ENVIRONMENT.md) · [Architecture](docs/utle/ARCHITECTURE.md) · [Benchmarks](docs/utle/BENCHMARKS.md) · [Evaluation](docs/utle/PHASE_III.md) · [Agent instructions](AGENTS.md).
+
+Use the isolated UTLE environment rather than the upstream installation instructions below. The user-validated V5 presentation remains the regression reference; Small threshold 3 is an experimental candidate, not a new default.
+
+---
+
 # WhisperLive
+
+The following is retained upstream documentation; its features and setup instructions are not all validated in UTLE.
 
 <h2 align="center">
   <a href="https://www.youtube.com/watch?v=0PHWCApIcCI"><img
