@@ -192,6 +192,9 @@ def main():
     parser.add_argument("--mode", choices=("raw", "rolling", "cinematic", "progressive"),
                         help="Presentation mode (default rolling; --adaptive retains cinematic behavior).")
     parser.add_argument("--agreement", type=int, default=2, help="Progressive mode: number of distinct hypotheses to agree on a prefix (1 = immediate preview).")
+    parser.add_argument("--context-seconds", type=float, default=5.0, help="Progressive mode: maximum context lifetime in seconds.")
+    parser.add_argument("--silence-seconds", type=float, default=5.0, help="Progressive mode: clear after this many seconds without translation progress (not audio VAD).")
+    parser.add_argument("--reading-min-seconds", type=float, default=1.5, help="Progressive mode: soft minimum reading target for rows becoming context; never queues new text.")
     parser.add_argument("--transcript", type=Path, help="Optional new text file for all finalized segments; never overwrites.")
     add_pacing_options(parser)
     parser.add_argument("--line-width", type=int, default=42, help="Maximum characters per line.")
@@ -210,6 +213,12 @@ def main():
     args = parser.parse_args()
     if args.same_output_threshold < 0:
         parser.error("--same-output-threshold must be nonnegative")
+    if not math.isfinite(args.context_seconds) or args.context_seconds <= 0:
+        parser.error("--context-seconds must be positive and finite")
+    for name in ("silence_seconds", "reading_min_seconds"):
+        value = getattr(args, name)
+        if not math.isfinite(value) or value <= 0:
+            parser.error(f"--{name.replace('_', '-')} must be positive and finite")
     if args.agreement < 1:
         parser.error("--agreement must be positive")
     mode = args.mode or ("cinematic" if args.adaptive else "rolling")
@@ -257,7 +266,8 @@ def main():
                 print("[Progressive] Non-interactive output: finalized text only. Run in a VSCode terminal for live previews.", flush=True)
             progressive = ProgressiveDisplay(
                 config, lambda lines: surface.draw(lines, immediate=snapshot_has_final),
-                agreement=args.agreement,
+                agreement=args.agreement, context_seconds=args.context_seconds,
+                silence_seconds=args.silence_seconds, reading_min_seconds=args.reading_min_seconds,
             )
 
         def render(cue):
@@ -328,6 +338,8 @@ def main():
             pass
         finally:
             display.close()
+            if progressive is not None:
+                progressive.close()
             if surface is not None:
                 surface.close()
             if progressive is not None:
@@ -343,6 +355,8 @@ def main():
                 print(f"[Progressive] First preview {ps.first_preview_seconds:.2f}s after audio stream start (includes initial silence).")
                 print(f"[Progressive] First preview: {ps.first_preview_seconds - ps.first_preview_audio_start:.2f}s from hypothesis audio start; {ps.first_preview_seconds - ps.first_preview_audio_end:.2f}s from hypothesis audio end (approximate capture clock).")
             print(f"[Progressive] {ps.stale_finals} older/overlapping finals kept out of display; {ps.stale_previews} stale preview events ignored; {ps.visible_finals} finals admitted to display.")
+            print(f"[Progressive] {ps.expired_context_rows} expired context rows; {ps.expired_draft_rows} expired draft rows; {ps.promoted_rows} provisional rows promoted.")
+            print(f"[Progressive] {ps.reading_extensions} context reading extensions; {ps.idle_clears} idle clears (translation-progress timeout).")
             print(f"[Progressive] {surface.frames} terminal frames; {surface.coalesced} preview refresh requests coalesced.")
             print("[Progressive] Latency below refers to finalized text accepted by the presenter, including history-only finals, not actual terminal paint or previews.")
         if mode != "cinematic":

@@ -81,5 +81,5 @@ class TestTemporalDisplay(unittest.TestCase):
     def test_new_segment_advances_after_old_final(self):
         self.snapshot(raw('Newest draft', 4, 6))
         self.snapshot(raw('Old phrase.', 0, 3, True), raw('Later draft', 6, 8))
-        self.assertEqual(self.d.lines, ('~ Later draft',))
+        self.assertEqual(self.d.lines, ('~ Newest draft', '~ Later draft'))
         self.assertEqual(self.d.watermark, 6)
