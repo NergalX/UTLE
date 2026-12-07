@@ -12,6 +12,9 @@ class PreviewStats:
     updates: int = 0
     revisions: int = 0
     retractions: int = 0
+    stale_finals: int = 0
+    stale_previews: int = 0
+    visible_finals: int = 0
     first_preview_seconds: float | None = None
     first_preview_audio_start: float | None = None
     first_preview_audio_end: float | None = None
@@ -39,6 +42,10 @@ class ProgressiveDisplay:
         self.stats = PreviewStats()
         self.audio_origin = None
         self._batch_depth = 0
+        # Start of the newest interval actually admitted to the display.
+        # Never reset on silence or a provisional retraction.
+        self.watermark = float("-inf")
+        self._final_end = float("-inf")
 
     @contextmanager
     def batch(self):
@@ -65,6 +72,10 @@ class ProgressiveDisplay:
             if width >= 4:
                 draft = tuple('~ ' + line for cue in split_cues(self.preview,
                     line_width=width-2, max_lines=1, max_characters=width-2) for line in cue)
+        # Permanently retire context displaced by a draft. Otherwise shrinking
+        # or retracting that draft can resurrect old finalized rows.
+        slots = max(0, self.config.max_lines - len(draft))
+        self.final_lines = self.final_lines[-slots:] if slots else ()
         lines = (self.final_lines + draft)[-self.config.max_lines:]
         if lines != self.lines:
             self.render(lines)
@@ -73,6 +84,14 @@ class ProgressiveDisplay:
     def final(self, cue):
         if cue is None:
             return
+        # Finals are archived upstream before they reach this display. Reject
+        # older starts (including ambiguous merged intervals), not repeated text.
+        if cue.audio_start < self.watermark or cue.audio_end < self._final_end:
+            self.stats.stale_finals += 1
+            return
+        self.watermark = max(self.watermark, cue.audio_start)
+        self._final_end = max(self._final_end, cue.audio_end)
+        self.stats.visible_finals += 1
         if self.pending is not None and cue.audio_end > self.pending.start:
             if self.preview and cue.audio_end >= self.pending.end - 0.05:
                 if not ' '.join(cue.lines).startswith(self.preview):
@@ -91,6 +110,12 @@ class ProgressiveDisplay:
             self.history.clear()
             self.preview = ''
             self._draw()
+            return
+        if (segment.start < self.watermark or segment.end <= self._final_end
+                or (self.pending is not None and
+                    (segment.start < self.pending.start or
+                     (segment.start == self.pending.start and segment.end < self.pending.end)))):
+            self.stats.stale_previews += 1
             return
         text = ''.join(c for c in segment.text if c.isprintable())
         words = tuple(text.split())
@@ -124,6 +149,7 @@ class ProgressiveDisplay:
                 self.stats.revisions += 1
             self.preview = new
             if new:
+                self.watermark = max(self.watermark, segment.start)
                 self.stats.updates += 1
                 if self.stats.first_preview_seconds is None and self.audio_origin is not None:
                     self.stats.first_preview_seconds = monotonic() - self.audio_origin

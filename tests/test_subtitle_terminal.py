@@ -98,4 +98,5 @@ class TestTerminalSurface(unittest.TestCase):
         with d.batch():
             adapter.update('', [segment('Earlier final.', 0, 2, True), segment('Next phrase here again', 2, 4)])
         self.assertEqual(d.preview, 'Next phrase here')
-        self.assertIn('Earlier final.', d.final_lines)
+        self.assertNotIn('Earlier final.', d.final_lines)
+        self.assertEqual(d.stats.stale_finals, 1)

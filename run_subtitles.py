@@ -342,19 +342,20 @@ def main():
             if ps.first_preview_seconds is not None:
                 print(f"[Progressive] First preview {ps.first_preview_seconds:.2f}s after audio stream start (includes initial silence).")
                 print(f"[Progressive] First preview: {ps.first_preview_seconds - ps.first_preview_audio_start:.2f}s from hypothesis audio start; {ps.first_preview_seconds - ps.first_preview_audio_end:.2f}s from hypothesis audio end (approximate capture clock).")
+            print(f"[Progressive] {ps.stale_finals} older/overlapping finals kept out of display; {ps.stale_previews} stale preview events ignored; {ps.visible_finals} finals admitted to display.")
             print(f"[Progressive] {surface.frames} terminal frames; {surface.coalesced} preview refresh requests coalesced.")
-            print("[Progressive] Latency below refers to finalized text accepted by the presenter, not actual terminal paint or previews.")
+            print("[Progressive] Latency below refers to finalized text accepted by the presenter, including history-only finals, not actual terminal paint or previews.")
         if mode != "cinematic":
-            print(f"[Subtitles] {mode}: {stats.displayed_cues} finalized segment updates; no reading-time queue.")
+            print(f"[Subtitles] {mode}: {stats.displayed_cues} finalized segment updates processed; no reading-time queue.")
             if mode == "rolling":
                 print(f"[Subtitles] {presenter.unshown_lines} incoming lines ({presenter.unshown_characters} characters) exceeded the visible window. Use --transcript to retain all finalized text.")
         if args.presentation_stats or stats.overload_events or (config.adaptive and stats.late_cues):
             latency = stats.peak_latency_seconds
             peak_latency = f"{latency:.2f}s" if latency is not None else "unavailable"
             print(
-                f"[Subtitles] {stats.displayed_cues}/{stats.submitted_cues} cues displayed. "
+                f"[Subtitles] {stats.displayed_cues}/{stats.submitted_cues} cues {'processed' if progressive is not None else 'displayed'}. "
                 f"Peak queue {stats.max_queue_depth} cues ({stats.max_backlog_seconds:.2f}s of reading). "
-                f"Peak audio-end-to-display latency {peak_latency}. "
+                f"Peak audio-end-to-{'acceptance' if progressive is not None else 'display'} latency {peak_latency}. "
                 f"Overload events {stats.overload_events} ({config.overload_policy}). "
                 f"Dropped {stats.dropped_cues} cues ({stats.dropped_characters} characters)."
             )
@@ -365,7 +366,7 @@ def main():
                       f"Peak presentation queue wait {stats.peak_queue_wait_seconds:.2f}s.")
             if latencies:
                 p95 = quantiles(latencies, n=20, method="inclusive")[-1] if len(latencies) > 1 else latencies[0]
-                print(f"[Subtitles] Median audio-end-to-display {median(latencies):.2f}s. p95 {p95:.2f}s.")
+                print(f"[Subtitles] Median audio-end-to-{'acceptance' if progressive is not None else 'display'} {median(latencies):.2f}s. p95 {p95:.2f}s.")
 
 
 if __name__ == "__main__":

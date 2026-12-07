@@ -67,11 +67,14 @@ class WhisperSegments:
         if self._finished:
             return
         # A snapshot without a trailing hypothesis retracts the previous draft.
+        previous_pending = self._pending
         self._pending = None
+        newest_end = None
         for raw in segments:
             segment = _read_segment(raw)
             if segment is None:
                 continue
+            newest_end = segment.end if newest_end is None else max(newest_end, segment.end)
             if not raw.get("completed", False):
                 self._pending = _after_commit(segment, self._last_commit) if segment.text else None
                 continue
@@ -84,6 +87,10 @@ class WhisperSegments:
                 self._last_commit = segment
 
         if self._preview is not None:
+            # An old-only snapshot is not evidence that a newer draft vanished.
+            if (previous_pending is not None and newest_end is not None
+                    and newest_end <= previous_pending.start):
+                self._pending = previous_pending
             self._preview(self._pending)
 
     def finish(self):
